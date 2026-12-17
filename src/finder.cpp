@@ -98,7 +98,7 @@ struct Finder {
                 ++n;
             }
         }
-        return n == expected || fail(L"呼び出しが " + std::to_wstring(n) + L" 件（2.1.17 では " + std::to_wstring(expected) + L" 件）");
+        return n == expected || fail(L"呼び出しは " + std::to_wstring(n) + L" 件です。対応ビルドでは " + std::to_wstring(expected) + L" 件です");
     }
 
     bool inOrder(int64_t f, int expected, std::initializer_list<const char*> pats) {
@@ -340,9 +340,11 @@ std::optional<Found> findScene(const Image& img, std::vector<Step>& steps) {
     f.resourceSize = o("rbLast") + 8;
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(img.at(0));
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(img.at(dos->e_lfanew));
-    ok = img.size() == 0x5fc000 && nt->FileHeader.TimeDateStamp == 0x6aee6718;
-    if (!ok) x.fail(L"AviUtl2 2.1.17 のビルドと一致しません");
-    if (!step(L"host_build", ok, [] { return L"AviUtl2 2.1.17"; })) return std::nullopt;
+    const auto timestamp = nt->FileHeader.TimeDateStamp;
+    const wchar_t* version = L"未確認のビルド。フック対象と関連構造の検査に合格";
+    if (img.size() == 0x5fc000 && timestamp == 0x6aee6718) version = L"AviUtl2 2.1.17";
+    if (img.size() == 0x62e000 && timestamp == 0x6b1c9af1) version = L"AviUtl2 2.1.22";
+    steps.push_back({L"host_build", true, version});
     return f;
 }
 

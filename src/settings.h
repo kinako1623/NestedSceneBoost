@@ -1,0 +1,7 @@
+#pragma once
+#define IDD_SETTINGS 101
+#define IDC_AUTO_LIMIT 1001
+#define IDC_CUSTOM_LIMIT 1002
+#define IDC_NO_CACHE 1003
+#define IDC_LIMIT_MB 1004
+#define IDC_HELP_TEXT 1005

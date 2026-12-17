@@ -319,6 +319,11 @@ std::optional<Found> findScene(const Image& img, std::vector<Step>& steps) {
     f.renderBufferTexture = o("renderBufferTexture");
     f.doCallCallback = o("callback");
     f.doCallRenderBuffer = o("renderBuffer");
+    uint32_t at = 0;
+    auto render = x.fn(f.renderScene);
+    f.canTransferTexture = render && x.once(render->BeginAddress, render->EndAddress,
+        "48 8B 45 A0 48 89 43 {renderBuffer:disp8} 48 8B 45 A8 48 89 43 {renderControl:disp8} C5 F9 EF C0 C5 FA 7F 45 A0",
+        at, 1) && x["renderControl"] == f.doCallRenderBuffer + 8;
     f.imageWidth = 0;
     f.imageHeight = o("imageHeight");
     f.imagePitch = o("imagePitch");

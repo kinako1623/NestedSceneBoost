@@ -66,8 +66,23 @@ std::mutex settingsMutex;
 uint64_t automaticLimit = 0;
 Budget* activeBudget = nullptr;
 
+struct Spare {
+    ComPtr<ID3D11Texture2D> texture;
+    uint64_t bytes = 0;
+};
+
+Spare& spare() {
+    static auto* slot = new Spare;
+    return *slot;
+}
+
 void applyLimit() {
     auto limit = cacheLimitBytes(cacheIniPath()).value_or(automaticLimit);
+    auto& s = spare();
+    if (s.texture) {
+        activeBudget->give(s.bytes);
+        s.texture.Reset();
+    }
     activeBudget->setLimit(limit);
     log(L"NestedSceneBoost: GPU 画像の上限 %llu MiB", (unsigned long long)(limit >> 20));
 }
@@ -118,7 +133,9 @@ bool saveCacheLimit(std::optional<unsigned> mib) {
     return true;
 }
 
-std::shared_ptr<void> makeGpuImage(ID3D11Texture2D* source, const Found& f) {
+std::atomic<uint64_t> transferred, returned;
+
+std::shared_ptr<void> makeGpuImage(ID3D11Texture2D* source, const Found& f, ID3D11Texture2D** finished) {
     D3D11_TEXTURE2D_DESC d;
     source->GetDesc(&d);
     const uint32_t bpp = bytesPerPixel(d.Format), pitch = (d.Width * bpp + 31) & ~31u;
@@ -128,18 +145,37 @@ std::shared_ptr<void> makeGpuImage(ID3D11Texture2D* source, const Found& f) {
     Budget& budget = budgetFor(dev.Get());
     if (!bpp || d.MipLevels != 1 || d.ArraySize != 1 || d.SampleDesc.Count != 1)
         return fallback(createFallbacks, L"GPU 画像にできない形式のテクスチャです");
-    if (!budget.take(bytes)) return fallback(budgetFallbacks, L"GPU 画像の合計が上限に達しました");
-    D3D11_TEXTURE2D_DESC t = d;
-    t.Usage = D3D11_USAGE_DEFAULT;
-    t.BindFlags = t.CPUAccessFlags = t.MiscFlags = 0;
-    ComPtr<ID3D11Texture2D> tex;
-    if (FAILED(dev->CreateTexture2D(&t, nullptr, &tex))) {
-        budget.give(bytes);
-        return fallback(createFallbacks, L"GPU 画像のテクスチャを作れません");
+    bool take = finished && *finished == source && d.Usage == D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags;
+    ComPtr<ID3D11Texture2D> previous;
+    {
+        std::lock_guard lock(settingsMutex);
+        auto& s = spare();
+        if (s.texture) {
+            previous = std::move(s.texture);
+            budget.give(s.bytes);
+        }
+        if (!budget.take(bytes)) return fallback(budgetFallbacks, L"GPU 画像の合計が上限に達しました");
     }
-    ComPtr<ID3D11DeviceContext> ctx;
-    dev->GetImmediateContext(&ctx);
-    ctx->CopyResource(tex.Get(), source);
+    if (take && previous) {
+        D3D11_TEXTURE2D_DESC previousDesc;
+        previous->GetDesc(&previousDesc);
+        ComPtr<ID3D11Device> previousDevice;
+        previous->GetDevice(&previousDevice);
+        if (previousDevice.Get() != dev.Get() || memcmp(&previousDesc, &d, sizeof d)) previous.Reset();
+    }
+    ComPtr<ID3D11Texture2D> tex;
+    if (!take) {
+        D3D11_TEXTURE2D_DESC t = d;
+        t.Usage = D3D11_USAGE_DEFAULT;
+        t.BindFlags = t.CPUAccessFlags = t.MiscFlags = 0;
+        if (FAILED(dev->CreateTexture2D(&t, nullptr, &tex))) {
+            budget.give(bytes);
+            return fallback(createFallbacks, L"GPU 画像のテクスチャを作れません");
+        }
+        ComPtr<ID3D11DeviceContext> ctx;
+        dev->GetImmediateContext(&ctx);
+        ctx->CopyResource(tex.Get(), source);
+    }
 
     auto* g = new GpuImage{};
     put<uint32_t>(g, f.imageWidth, d.Width);
@@ -155,16 +191,32 @@ std::shared_ptr<void> makeGpuImage(ID3D11Texture2D* source, const Found& f) {
         std::lock_guard l(issuedMutex());
         issued().insert(g);
     }
-    return std::shared_ptr<void>(g, [b = &budget](void* p) {
+    auto image = std::shared_ptr<void>(g, [b = &budget, take](void* p) {
         auto* g = static_cast<GpuImage*>(p);
         {
             std::lock_guard l(issuedMutex());
             issued().erase(g);
         }
-        g->texture->Release();
-        b->give(g->bytes);
+        {
+            std::lock_guard lock(settingsMutex);
+            b->give(g->bytes);
+            auto& s = spare();
+            if (take && g->texture && !s.texture && b->take(g->bytes)) {
+                s.texture.Attach(g->texture);
+                s.bytes = g->bytes;
+                g->texture = nullptr;
+            }
+        }
+        if (g->texture) g->texture->Release();
         delete g;
     });
+    if (take) {
+        g->texture = source;
+        *finished = previous.Detach();
+        if (*finished) ++returned;
+        ++transferred;
+    }
+    return image;
 }
 
 bool isGpuImage(const void* image) {

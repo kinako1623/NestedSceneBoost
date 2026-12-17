@@ -44,8 +44,12 @@ T& at(const void* p, int32_t offset) {
 
 uint64_t doCallHook(void* self) {
     void* callback = at<void*>(self, f.doCallCallback);
-    auto* texture = at<ID3D11Texture2D*>(at<void*>(self, f.doCallRenderBuffer), f.renderBufferTexture);
-    std::shared_ptr<void> image = callback ? makeGpuImage(texture, f) : nullptr;
+    auto* buffer = at<void*>(self, f.doCallRenderBuffer);
+    if (!callback || !buffer) return doCall(self);
+    auto& texture = at<ID3D11Texture2D*>(buffer, f.renderBufferTexture);
+    if (!texture) return doCall(self);
+    const bool exclusive = f.canTransferTexture && at<std::shared_ptr<void>>(self, f.doCallRenderBuffer).use_count() == 1;
+    auto image = makeGpuImage(texture, f, exclusive ? &texture : nullptr);
     if (!image) return doCall(self);
     return reinterpret_cast<ImageCall>((*static_cast<void***>(callback))[2])(callback, &image);
 }
@@ -142,6 +146,8 @@ bool installSceneHooks(const Found& found) {
 }
 
 void logFallbacks() {
+    log(L"NestedSceneBoost: テクスチャの移管 %llu 枚、返却 %llu 枚",
+        (unsigned long long)transferred.load(), (unsigned long long)returned.load());
     log(L"NestedSceneBoost: GPU 画像 %llu 枚、元の処理に任せた回数 上限=%llu 作成=%llu 形式=%llu", (unsigned long long)gpuImages.load(),
         (unsigned long long)budgetFallbacks.load(), (unsigned long long)createFallbacks.load(), (unsigned long long)formatFallbacks.load());
 }

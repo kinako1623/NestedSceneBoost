@@ -49,7 +49,8 @@ struct GpuImage {
     uint64_t bytes;
 };
 
-std::shared_ptr<void> makeGpuImage(ID3D11Texture2D* source, const Found& f);
+extern std::atomic<uint64_t> transferred, returned;
+std::shared_ptr<void> makeGpuImage(ID3D11Texture2D* source, const Found& f, ID3D11Texture2D** finished = nullptr);
 bool isGpuImage(const void* image);
 
 extern std::atomic<uint64_t> gpuImages, budgetFallbacks, createFallbacks;
